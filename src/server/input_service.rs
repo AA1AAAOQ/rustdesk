@@ -1308,7 +1308,16 @@ fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
     let buttons = evt.mask >> 3;
     match evt_type {
         // No button held: leave the local cursor alone, the whiteboard shows the pointer.
-        MOUSE_TYPE_MOVE if buttons == 0 => return,
+        // Keep the position though, because button events arrive without coordinates.
+        MOUSE_TYPE_MOVE if buttons == 0 => {
+            *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
+                conn,
+                time: get_time(),
+                x: evt.x,
+                y: evt.y,
+            };
+            return;
+        }
         // Dragging, or relative mode (which has no absolute target): follow as before.
         MOUSE_TYPE_MOVE | MOUSE_TYPE_MOVE_RELATIVE => {
             handle_mouse_simulation_(evt, conn);
@@ -1316,12 +1325,18 @@ fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
         }
         _ => {}
     }
+    // Button and wheel events carry no coordinates, so use the last moved position.
+    let (x, y) = if evt.x == 0 && evt.y == 0 {
+        get_last_input_cursor_pos()
+    } else {
+        (evt.x, evt.y)
+    };
     crate::platform::windows::try_change_desktop();
     if evt_type == MOUSE_TYPE_DOWN {
         if let Some(pos) = crate::get_cursor_pos() {
             SAVED_REAL_CURSOR.lock().unwrap().entry(conn).or_insert(pos);
         }
-        crate::platform::windows::set_cursor_pos(evt.x, evt.y);
+        crate::platform::windows::set_cursor_pos(x, y);
         handle_mouse_simulation_(evt, conn);
         return;
     }
@@ -1330,7 +1345,7 @@ fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
         .unwrap()
         .remove(&conn)
         .or_else(crate::get_cursor_pos);
-    crate::platform::windows::set_cursor_pos(evt.x, evt.y);
+    crate::platform::windows::set_cursor_pos(x, y);
     handle_mouse_simulation_(evt, conn);
     if let Some((x, y)) = saved {
         crate::platform::windows::set_cursor_pos(x, y);
@@ -1548,6 +1563,14 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     match evt_type {
         MOUSE_TYPE_MOVE => {
+            // Button events arrive without coordinates, so the whiteboard's button
+            // release handler needs the last moved position.
+            *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
+                conn,
+                time: get_time(),
+                x: evt.x,
+                y: evt.y,
+            };
             whiteboard::update_whiteboard(
                 whiteboard::get_key_cursor(conn),
                 whiteboard::CustomEvent::Cursor(whiteboard::Cursor {
