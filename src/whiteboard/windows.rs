@@ -5,15 +5,44 @@ use super::{
 };
 use hbb_common::{anyhow::anyhow, log, ResultType};
 use softbuffer::{Context, Surface};
-use std::{collections::HashMap, num::NonZeroU32, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     platform::windows::WindowBuilderExtWindows,
+    rwh_06::{HasWindowHandle, RawWindowHandle},
     window::WindowBuilder,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+
+/// A newly created topmost window only stays above other topmost windows until one of
+/// them is activated, so the z-order is re-asserted periodically.
+fn keep_above_all(window: &tao::window::Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+        unsafe {
+            winapi::um::winuser::SetWindowPos(
+                handle.hwnd.get() as _,
+                winapi::um::winuser::HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                winapi::um::winuser::SWP_NOMOVE
+                    | winapi::um::winuser::SWP_NOSIZE
+                    | winapi::um::winuser::SWP_NOACTIVATE,
+            );
+        }
+    }
+}
 
 pub(super) fn create_event_loop() -> ResultType<()> {
     let face = match create_font_face() {
@@ -50,6 +79,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
 
     let window = Arc::new(window_builder.build::<(String, CustomEvent)>(&event_loop)?);
     window.set_ignore_cursor_events(true)?;
+    keep_above_all(&window);
 
     let context = Context::new(window.clone()).map_err(|e| {
         log::error!("Failed to create context: {}", e);
@@ -72,6 +102,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
     let mut ripples: Vec<Ripple> = Vec::new();
     let mut last_cursors: HashMap<String, Cursor> = HashMap::new();
     let mut resized = final_size.is_none();
+    let mut last_above = Instant::now();
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Poll;
@@ -206,6 +237,10 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                 }
             }
             Event::MainEventsCleared => {
+                if last_above.elapsed() >= Duration::from_millis(200) {
+                    keep_above_all(&window);
+                    last_above = Instant::now();
+                }
                 window.request_redraw();
             }
             Event::UserEvent((k, evt)) => match evt {
