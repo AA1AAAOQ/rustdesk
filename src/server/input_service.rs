@@ -1306,6 +1306,11 @@ fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
     }
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     let buttons = evt.mask >> 3;
+    // Relative mode has no absolute target; keep the previous behaviour.
+    if evt_type != MOUSE_TYPE_MOVE_RELATIVE && is_relative_mouse_active(conn) {
+        handle_mouse_simulation_(evt, conn);
+        return;
+    }
     match evt_type {
         // No button held: leave the local cursor alone, the whiteboard shows the pointer.
         // Keep the position though, because button events arrive without coordinates.
@@ -1325,11 +1330,12 @@ fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
         }
         _ => {}
     }
-    // Button and wheel events carry no coordinates, so use the last moved position.
-    let (x, y) = if evt.x == 0 && evt.y == 0 {
-        get_last_input_cursor_pos()
-    } else {
-        (evt.x, evt.y)
+    // Button events carry no coordinates, and wheel/trackpad events use x/y as the
+    // scroll delta, so both have to use the last moved position.
+    let (x, y) = match evt_type {
+        MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => get_last_input_cursor_pos(),
+        _ if evt.x == 0 && evt.y == 0 => get_last_input_cursor_pos(),
+        _ => (evt.x, evt.y),
     };
     crate::platform::windows::try_change_desktop();
     if evt_type == MOUSE_TYPE_DOWN {
