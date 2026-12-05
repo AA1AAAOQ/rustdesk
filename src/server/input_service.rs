@@ -1262,6 +1262,15 @@ pub fn handle_mouse_(
     _show_cursor: bool,
 ) {
     if simulate {
+        #[cfg(windows)]
+        {
+            if _show_cursor {
+                handle_mouse_simulation_show_cursor_(evt, conn);
+            } else {
+                handle_mouse_simulation_(evt, conn);
+            }
+        }
+        #[cfg(not(windows))]
         handle_mouse_simulation_(evt, conn);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1275,6 +1284,56 @@ pub fn handle_mouse_(
         if _show_cursor && !is_relative_mouse_active(conn) && evt_type != MOUSE_TYPE_MOVE_RELATIVE {
             handle_mouse_show_cursor_(evt, conn, _username, _argb);
         }
+    }
+}
+
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    /// Local cursor position before a controller click/drag, per connection.
+    static ref SAVED_REAL_CURSOR: Mutex<HashMap<i32, (i32, i32)>> = Mutex::new(HashMap::new());
+}
+
+/// Windows: inject the controller's input without leaving the local cursor moved.
+///
+/// The whiteboard draws the controller's pointer, so the real cursor must not follow
+/// mouse moves. Windows has a single system cursor, so a click or wheel event moves it
+/// to the target only for that event and then puts it back. While a button is held the
+/// cursor follows so a drag works, and it returns when the button is released.
+#[cfg(windows)]
+fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
+    if EXITING.load(Ordering::SeqCst) || !active_mouse_(conn) {
+        return;
+    }
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    let buttons = evt.mask >> 3;
+    match evt_type {
+        // No button held: leave the local cursor alone, the whiteboard shows the pointer.
+        MOUSE_TYPE_MOVE if buttons == 0 => return,
+        // Dragging, or relative mode (which has no absolute target): follow as before.
+        MOUSE_TYPE_MOVE | MOUSE_TYPE_MOVE_RELATIVE => {
+            handle_mouse_simulation_(evt, conn);
+            return;
+        }
+        _ => {}
+    }
+    crate::platform::windows::try_change_desktop();
+    if evt_type == MOUSE_TYPE_DOWN {
+        if let Some(pos) = crate::get_cursor_pos() {
+            SAVED_REAL_CURSOR.lock().unwrap().entry(conn).or_insert(pos);
+        }
+        crate::platform::windows::set_cursor_pos(evt.x, evt.y);
+        handle_mouse_simulation_(evt, conn);
+        return;
+    }
+    let saved = SAVED_REAL_CURSOR
+        .lock()
+        .unwrap()
+        .remove(&conn)
+        .or_else(crate::get_cursor_pos);
+    crate::platform::windows::set_cursor_pos(evt.x, evt.y);
+    handle_mouse_simulation_(evt, conn);
+    if let Some((x, y)) = saved {
+        crate::platform::windows::set_cursor_pos(x, y);
     }
 }
 
