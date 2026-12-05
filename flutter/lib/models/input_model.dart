@@ -496,6 +496,14 @@ class InputModel {
   String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
+
+  /// Whether view mode still has to swallow local input, i.e. the user has not
+  /// asked to keep controlling the peer while watching. Control also needs the
+  /// host's keyboard permission, so an unpermitted session keeps swallowing it
+  /// whatever the stored flag says.
+  bool get viewOnlyBlocked =>
+      isViewOnly &&
+      (!parent.target!.ffiModel.viewOnlyOperate || !keyboardPerm);
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
   int get trackpadSpeed => _trackpadSpeed;
@@ -749,7 +757,7 @@ class InputModel {
 
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
     if (_localFlutterShortcuts.tryDispatchRaw(e)) return KeyEventResult.handled;
-    if (isViewOnly) {
+    if (viewOnlyBlocked) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
       _tryDispatchRawFlutterShortcut(e, releaseModifiers: false);
       return KeyEventResult.handled;
@@ -845,7 +853,7 @@ class InputModel {
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
-    if (isViewOnly) {
+    if (viewOnlyBlocked) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
       _tryDispatchFlutterShortcut(e, releaseModifiers: false);
       return KeyEventResult.handled;
@@ -1603,7 +1611,7 @@ class InputModel {
 
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
-    if (isViewOnly && !showMyCursor) return;
+    if (viewOnlyBlocked && !showMyCursor) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
 
     // May fix https://github.com/rustdesk/rustdesk/issues/13009
@@ -1635,7 +1643,7 @@ class InputModel {
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
-    if (isViewOnly) return;
+    if (viewOnlyBlocked) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
@@ -1644,7 +1652,7 @@ class InputModel {
 
   // https://docs.flutter.dev/release/breaking-changes/trackpad-gestures
   void onPointerPanZoomUpdate(PointerPanZoomUpdateEvent e) {
-    if (isViewOnly) return;
+    if (viewOnlyBlocked) return;
     if (isViewCamera) return;
     if (peerPlatform != kPeerPlatformAndroid) {
       final scale = ((e.scale - _lastScale) * 1000).toInt();
@@ -1834,7 +1842,7 @@ class InputModel {
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
-    if (isViewOnly && !showMyCursor) return;
+    if (viewOnlyBlocked && !showMyCursor) return;
     if (isViewCamera) return;
 
     // Track mouse down events for duplicate detection on iOS.
@@ -1875,7 +1883,7 @@ class InputModel {
 
   void onPointUpImage(PointerUpEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
-    if (isViewOnly && !showMyCursor) return;
+    if (viewOnlyBlocked && !showMyCursor) return;
     if (isViewCamera) return;
 
     if (_relativeMouse.enabled.value) {
@@ -1897,7 +1905,7 @@ class InputModel {
   }
 
   void onPointMoveImage(PointerMoveEvent e) {
-    if (isViewOnly && !showMyCursor) return;
+    if (viewOnlyBlocked && !showMyCursor) return;
     if (isViewCamera) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
 
@@ -1973,7 +1981,7 @@ class InputModel {
   /// scroll deltas that are independent of cursor position. Games and 3D applications
   /// handle scroll events the same way regardless of mouse mode.
   void onPointerSignalImage(PointerSignalEvent e) {
-    if (isViewOnly) return;
+    if (viewOnlyBlocked) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
       final rawDx = e.scrollDelta.dx;

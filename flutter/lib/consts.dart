@@ -244,6 +244,7 @@ const String kOptionAllowDeepLinkServerSettings =
 
 const String kOptionToggleViewOnly = "view-only";
 const String kOptionToggleShowMyCursor = "show-my-cursor";
+const String kOptionToggleViewOnlyOperate = "view-only-operate";
 
 const String kOptionDisableFloatingWindow = "disable-floating-window";
 

@@ -3299,8 +3299,9 @@ impl LoginConfigHandler {
                 }
             };
             if config.view_only.v {
-                option.disable_keyboard = f(true);
-                option.disable_clipboard = f(true);
+                let operate = self.get_toggle_option(keys::OPTION_VIEW_ONLY_OPERATE);
+                option.disable_keyboard = f(!operate);
+                option.disable_clipboard = f(!operate);
                 option.show_remote_cursor = f(true);
                 option.enable_file_transfer = f(false);
                 option.lock_after_session_end = f(false);
@@ -3314,6 +3315,8 @@ impl LoginConfigHandler {
                     config.show_my_cursor.v = false;
                     option.show_my_cursor = BoolOption::No.into();
                 }
+                // Clear the flag when leaving view-only so the next entry starts off.
+                config.options.remove(keys::OPTION_VIEW_ONLY_OPERATE);
             }
         } else if name == "show-my-cursor" {
             config.show_my_cursor.v = !config.show_my_cursor.v;
@@ -3323,6 +3326,31 @@ impl LoginConfigHandler {
                 BoolOption::No
             }
             .into();
+        } else if name == keys::OPTION_VIEW_ONLY_OPERATE {
+            let f = |b: bool| {
+                if b {
+                    BoolOption::Yes.into()
+                } else {
+                    BoolOption::No.into()
+                }
+            };
+            let was_set = config
+                .options
+                .get(&name)
+                .map(|o| !o.is_empty())
+                .unwrap_or(false);
+            if was_set {
+                config.options.remove(&name);
+            } else {
+                config.options.insert(name.clone(), "Y".to_owned());
+            }
+            let operate = !was_set;
+            self.config.options = config.options.clone();
+            if config.view_only.v {
+                option.disable_keyboard = f(!operate);
+                option.disable_clipboard =
+                    f(!operate || self.get_toggle_option("disable-clipboard"));
+            }
         } else {
             let is_set = self
                 .options
@@ -3409,7 +3437,8 @@ impl LoginConfigHandler {
             }
         }
         let view_only = self.get_toggle_option("view-only");
-        if view_only {
+        let view_only_operate = self.get_toggle_option(keys::OPTION_VIEW_ONLY_OPERATE);
+        if view_only && !view_only_operate {
             msg.disable_keyboard = BoolOption::Yes.into();
         }
         if view_only || self.get_toggle_option("show-remote-cursor") {
@@ -3433,7 +3462,7 @@ impl LoginConfigHandler {
         if !view_only && self.get_toggle_option(keys::OPTION_ENABLE_FILE_COPY_PASTE) {
             msg.enable_file_transfer = BoolOption::Yes.into();
         }
-        if view_only || self.get_toggle_option("disable-clipboard") {
+        if (view_only && !view_only_operate) || self.get_toggle_option("disable-clipboard") {
             msg.disable_clipboard = BoolOption::Yes.into();
         }
         msg.supported_decoding = MessageField::some(self.get_supported_decoding());

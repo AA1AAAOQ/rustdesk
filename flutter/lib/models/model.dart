@@ -126,6 +126,7 @@ class FfiModel with ChangeNotifier {
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
   bool _showMyCursor = false;
+  bool _viewOnlyOperate = false;
   WeakReference<FFI> parent;
   late final SessionID sessionId;
 
@@ -168,6 +169,7 @@ class FfiModel with ChangeNotifier {
 
   bool get viewOnly => _viewOnly;
   bool get showMyCursor => _showMyCursor;
+  bool get viewOnlyOperate => _viewOnlyOperate;
 
   set inputBlocked(v) {
     _inputBlocked = v;
@@ -1474,6 +1476,8 @@ class FfiModel with ChangeNotifier {
               sessionId: sessionId, arg: kOptionToggleViewOnly));
       setShowMyCursor(bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionToggleShowMyCursor));
+      setViewOnlyOperate(bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: kOptionToggleViewOnlyOperate));
     }
     if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
       final platformAdditions = evt['platform_additions'];
@@ -1854,6 +1858,13 @@ class FfiModel with ChangeNotifier {
   void setShowMyCursor(bool value) {
     if (_showMyCursor != value) {
       _showMyCursor = value;
+      notifyListeners();
+    }
+  }
+
+  void setViewOnlyOperate(bool value) {
+    if (_viewOnlyOperate != value) {
+      _viewOnlyOperate = value;
       notifyListeners();
     }
   }
