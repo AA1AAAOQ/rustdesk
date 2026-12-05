@@ -1471,6 +1471,18 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     }
 }
 
+/// Draws the controller's cursor on the whiteboard without injecting any input.
+///
+/// The portable service handles the actual input in another process, whose
+/// whiteboard has no connection entry, so the event is drawn here as well.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn handle_mouse_show_cursor_only(evt: &MouseEvent, conn: i32, username: String, argb: u32) {
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    if !is_relative_mouse_active(conn) && evt_type != MOUSE_TYPE_MOVE_RELATIVE {
+        handle_mouse_show_cursor_(evt, conn, username, argb);
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, argb: u32) {
     let buttons = evt.mask >> 3;

@@ -1550,6 +1550,17 @@ pub mod client {
     ) {
         if RUNNING.lock().unwrap().clone() {
             crate::input_service::update_latest_input_cursor_time(conn);
+            // The whiteboard registers itself in this process, so the forwarded
+            // event must also be drawn here; the portable service has no entry
+            // for this connection and drops it.
+            if show_cursor {
+                crate::input_service::handle_mouse_show_cursor_only(
+                    evt,
+                    conn,
+                    username.clone(),
+                    argb,
+                );
+            }
             handle_mouse_(evt, conn, username, argb, simulate, show_cursor).ok();
         } else {
             crate::input_service::handle_mouse_(evt, conn, username, argb, simulate, show_cursor);
