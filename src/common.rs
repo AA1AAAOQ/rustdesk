@@ -1368,8 +1368,11 @@ pub fn get_local_option(key: &str) -> String {
         || key == keys::OPTION_ENABLE_WEBRTC
     {
         if v.is_empty() {
-            if !is_public(&Config::get_rendezvous_server()) {
-                return "N".to_owned();
+            let server = Config::get_rendezvous_server();
+            // A self-hosted server now forwards the punch and ICE signalling fields, so these
+            // direct paths are usable there and default on. The public service keeps them off.
+            if !server.is_empty() && !is_public(&server) {
+                return "Y".to_owned();
             }
         }
     }
