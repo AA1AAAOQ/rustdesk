@@ -1430,35 +1430,40 @@ impl Client {
         let mut webrtc_guard = webrtc_offerer.map(OffererGuard::new);
         let direct_failures = interface.get_lch().read().unwrap().direct_failures;
         let mut connect_timeout = 0;
-        const MIN: u64 = 1000;
-        if is_local || peer_nat_type == NatType::SYMMETRIC {
-            connect_timeout = MIN;
+        const MIN_LOCAL: u64 = 1000;
+        if is_local {
+            connect_timeout = MIN_LOCAL;
+        } else if relay_server.is_empty() {
+            connect_timeout = CONNECT_TIMEOUT;
         } else {
-            if relay_server.is_empty() {
-                connect_timeout = CONNECT_TIMEOUT;
-            } else {
-                if peer_nat_type == NatType::ASYMMETRIC {
-                    let mut my_nat_type = my_nat_type;
-                    if my_nat_type == NatType::UNKNOWN_NAT as i32 {
-                        my_nat_type = crate::get_nat_type(100).await;
-                    }
-                    if my_nat_type == NatType::ASYMMETRIC as i32 {
-                        connect_timeout = CONNECT_TIMEOUT;
-                        if direct_failures > 0 {
-                            connect_timeout = punch_time_used * 6;
-                        }
-                    } else if my_nat_type == NatType::SYMMETRIC as i32 {
-                        connect_timeout = MIN;
+            if peer_nat_type == NatType::ASYMMETRIC {
+                let mut my_nat_type = my_nat_type;
+                if my_nat_type == NatType::UNKNOWN_NAT as i32 {
+                    my_nat_type = crate::get_nat_type(100).await;
+                }
+                if my_nat_type == NatType::ASYMMETRIC as i32 {
+                    connect_timeout = CONNECT_TIMEOUT;
+                    if direct_failures > 0 {
+                        connect_timeout = punch_time_used * 6;
                     }
                 }
-                if connect_timeout == 0 {
-                    let n = if direct_failures > 0 { 3 } else { 6 };
-                    connect_timeout = punch_time_used * (n as u64);
-                }
             }
-            if connect_timeout < MIN {
-                connect_timeout = MIN;
+            if connect_timeout == 0 {
+                let n = if direct_failures > 0 { 3 } else { 6 };
+                connect_timeout = punch_time_used * (n as u64);
             }
+            // A symmetric NAT (on either side) no longer collapses the punch budget to one
+            // second: it gets the same RTT/history-derived window as every other pair, floored
+            // and capped so a dead pair still falls back to relay in bounded time.
+            let min_ms = Config::get_option("p2p-punch-timeout-min")
+                .parse::<u64>()
+                .unwrap_or(8000)
+                .max(1000);
+            let max_ms = Config::get_option("p2p-punch-timeout-max")
+                .parse::<u64>()
+                .unwrap_or(10000)
+                .max(min_ms);
+            connect_timeout = connect_timeout.clamp(min_ms, max_ms);
         }
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
