@@ -2,7 +2,8 @@ name: Build Windows x64 portable
 
 # Standalone build of the Windows x64 portable package. It reuses the steps of
 # the upstream flutter build job but runs without any repository secrets: no
-# signing, no MSI, no update metadata.
+# signing and no update metadata. It produces the self-extracted portable exe
+# and the MSI installer, both unsigned.
 
 on:
   workflow_dispatch:
@@ -31,6 +32,13 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Read version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then echo "cannot read version from Cargo.toml" >&2; exit 1; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
@@ -125,9 +133,48 @@ jobs:
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           cargo test --locked --release --lib --features "$FEATURES"
 
+      - name: Build portable exe
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          popd
+          mkdir -p ./dist
+          mv ./target/release/rustdesk-portable-packer.exe ./dist/rustdesk-$VERSION-x86_64.exe
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Build installer
+        run: |
+          pushd ./res/msi
+          python preprocess.py --arp -d ../../rustdesk
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          if (-not $msi) { throw 'Package.msi not found' }
+          mv $msi.FullName "../../dist/rustdesk-$($env:VERSION)-x86_64.msi"
+          Get-FileHash ../../dist/rustdesk-*.msi -Algorithm SHA256 | Format-List
+
       - name: Upload portable artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rustdesk-windows-x64-portable
           path: rustdesk
+          if-no-files-found: error
+
+      - name: Upload portable exe
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-windows-x64-exe
+          path: ./dist/*.exe
+          if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-windows-x64-msi
+          path: ./dist/*.msi
           if-no-files-found: error
