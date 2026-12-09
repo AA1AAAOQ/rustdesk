@@ -13,7 +13,10 @@
 use hbb_common::{
     anyhow::anyhow,
     bytes::Bytes,
-    futures::{future::select_ok, FutureExt},
+    futures::{
+        future::{select_ok, BoxFuture},
+        FutureExt,
+    },
     log,
     protobuf::Message as _,
     rendezvous_proto::{rendezvous_message, RendezvousMessage, TestNatRequest},
@@ -151,7 +154,8 @@ impl PunchPool {
             return Err(anyhow!("p2p: no punch targets"));
         }
         let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-        let mut futs = Vec::new();
+        let mut futs: Vec<BoxFuture<'static, ResultType<(Arc<UdpSocket>, SocketAddr)>>> =
+            Vec::new();
         for socket in &self.sockets {
             let socket = socket.clone();
             let targets = targets.to_vec();
@@ -174,7 +178,7 @@ async fn resolve(rendezvous_server: &str) -> ResultType<SocketAddr> {
         rendezvous_server,
         hbb_common::config::RENDEZVOUS_PORT,
     );
-    let mut addrs = tokio::net::lookup_host(&host).await?;
+    let mut addrs = tokio::net::lookup_host(host.as_str()).await?;
     addrs
         .next()
         .ok_or_else(|| anyhow!("p2p: cannot resolve {host}"))

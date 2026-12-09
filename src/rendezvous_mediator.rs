@@ -1317,7 +1317,7 @@ impl RendezvousMediator {
     /// that completes. Falls back to the single-socket punch if the pool cannot be built.
     async fn punch_udp_multi_hole(
         &self,
-        candidates: &[Bytes],
+        candidates: &[hbb_common::bytes::Bytes],
         udp_port: i32,
         peer_addr: SocketAddr,
         server: ServerPtr,
