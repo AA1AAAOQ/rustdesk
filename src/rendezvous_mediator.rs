@@ -1187,7 +1187,7 @@ impl RendezvousMediator {
         }
         use hbb_common::protobuf::Enum;
         let nat_type = NatType::from_i32(Config::get_nat_type()).unwrap_or(NatType::UNKNOWN_NAT);
-        let msg_punch = PunchHoleSent {
+        let mut msg_punch = PunchHoleSent {
             socket_addr: ph.socket_addr,
             id: Config::get_id(),
             relay_server,
@@ -1197,6 +1197,22 @@ impl RendezvousMediator {
             webrtc_sdp_answer,
             ..Default::default()
         };
+        // P2 multi-socket punch (opt-in): when the controller published candidates, open our own
+        // pool, publish our candidates back and punch the whole set. Falls back to the existing
+        // single-socket path when the pool cannot be built.
+        if crate::p2p::enabled() && !ph.candidates.is_empty() {
+            return self
+                .punch_udp_multi_hole(
+                    &ph.candidates,
+                    ph.udp_port,
+                    peer_addr,
+                    server,
+                    msg_punch,
+                    meta,
+                    slot_udp,
+                )
+                .await;
+        }
         if ph.udp_port > 0 {
             peer_addr.set_port(ph.udp_port as u16);
             self.punch_udp_hole(peer_addr, server, msg_punch, meta, slot_udp)
@@ -1293,6 +1309,87 @@ impl RendezvousMediator {
             slot,
         )
         .await?;
+        Ok(())
+    }
+
+    /// P2 multi-socket listener. Opens a pool, publishes its candidates in `PunchHoleSent`, then
+    /// punches every controller candidate from every socket and accepts KCP on the first socket
+    /// that completes. Falls back to the single-socket punch if the pool cannot be built.
+    async fn punch_udp_multi_hole(
+        &self,
+        candidates: &[Bytes],
+        udp_port: i32,
+        peer_addr: SocketAddr,
+        server: ServerPtr,
+        mut msg_punch: PunchHoleSent,
+        mut meta: ConnectionMeta,
+        slot: Option<PunchSlot>,
+    ) -> ResultType<()> {
+        use crate::kcp_stream::KcpStream;
+        let pool = match crate::p2p::PunchPool::new(&self.host, crate::p2p::socket_count()).await {
+            Ok(p) => p,
+            Err(err) => {
+                log::debug!("p2p: controlled-side pool failed: {err}");
+                if udp_port > 0 {
+                    let mut peer = peer_addr;
+                    peer.set_port(udp_port as u16);
+                    return self.punch_udp_hole(peer, server, msg_punch, meta, slot).await;
+                }
+                return Ok(());
+            }
+        };
+        msg_punch.candidates = pool.candidates();
+        msg_punch.nat_type_detail = Config::get_nat_type();
+        let mut msg_out = Message::new();
+        msg_out.set_punch_hole_sent(msg_punch);
+        let (notify_socket, notify_addr) = new_direct_udp_for(&self.host).await?;
+        let data = msg_out.write_to_bytes()?;
+        notify_socket.send_to(&data, notify_addr).await?;
+        let notify_socket = notify_socket.clone();
+        let data2 = data.clone();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let tm = (hbb_common::time_based_rand() % 20 + 10) as f32 / 1000.;
+                hbb_common::sleep(tm).await;
+                notify_socket.send_to(&data2, notify_addr).await.ok();
+            }
+        });
+        let Some(slot) = slot else {
+            return Ok(());
+        };
+        let mut targets: Vec<SocketAddr> = candidates
+            .iter()
+            .map(|c| AddrMangle::decode(&c[..]))
+            .filter(|a| a.port() > 0)
+            .collect();
+        if targets.is_empty() {
+            let mut p = peer_addr;
+            if udp_port > 0 {
+                p.set_port(udp_port as u16);
+            }
+            targets.push(p);
+        }
+        let base = targets.clone();
+        for a in base {
+            crate::p2p::predict(a, crate::p2p::predict_range(), &mut targets);
+        }
+        targets.truncate(256);
+        let (winning, _peer) = match pool.punch(&targets, CONNECT_TIMEOUT).await {
+            Ok(v) => v,
+            Err(err) => {
+                log::debug!("p2p: controlled punch failed: {err}");
+                return Ok(());
+            }
+        };
+        let stream = KcpStream::accept(
+            winning,
+            Duration::from_millis(CONNECT_TIMEOUT as _),
+            None,
+        )
+        .await?;
+        drop(slot);
+        meta.is_kcp = true;
+        crate::server::create_tcp_connection(server, stream.1, peer_addr, true, meta).await?;
         Ok(())
     }
 

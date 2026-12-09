@@ -929,6 +929,15 @@ impl Client {
             .and_then(|g| g.stream())
             .map(|stream| stream.local_endpoint().to_owned())
             .unwrap_or_default();
+        // P2: multi-socket candidates (opt-in via `p2p-mode`). Created before the request so it
+        // can publish them; any failure just leaves the existing single-socket path in charge.
+        let p2p_pool = if crate::p2p::enabled() && !interface.is_force_relay() {
+            crate::p2p::PunchPool::new(&rendezvous_server, crate::p2p::socket_count())
+                .await
+                .ok()
+        } else {
+            None
+        };
         let allow_tcp_punch = tcp_punch_allowed() && request_allows_tcp_punch(&webrtc_sdp_offer);
         // Every direct transport this round carries, not one of them: a round can carry several
         // at once (a NAT port and an offer and a v6 address), and since the TCP punch became a
@@ -967,6 +976,11 @@ impl Client {
             // pure ws), telling the controlled side its answer may gather every candidate
             // type despite force_relay instead of requiring TURN.
             webrtc_sdp_offer,
+            nat_type_detail: Config::get_nat_type(),
+            candidates: p2p_pool
+                .as_ref()
+                .map(|p| p.candidates())
+                .unwrap_or_default(),
             ..Default::default()
         });
         let webrtc_session_key = webrtc_offerer
@@ -976,6 +990,8 @@ impl Client {
             .unwrap_or_default();
         let mut webrtc_sdp_answer = String::new();
         let mut pending_webrtc_ice = Vec::<String>::new();
+        // A P2 socket already proven open to the peer; handed to `connect` as a direct transport.
+        let mut p2p_socket: Option<Arc<UdpSocket>> = None;
         'punch_attempts: for i in 1..=3 {
             log::info!(
                 "#{} {} punch attempt with {}, id: {}",
@@ -1029,6 +1045,32 @@ impl Client {
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
                             feedback = ph.feedback;
                             webrtc_sdp_answer = ph.webrtc_sdp_answer;
+                            // P2: when the peer published candidates, punch the whole set from
+                            // every socket and hand the winning, already-connected socket to the
+                            // normal UDP punch future. Opt-in; empty candidates fall through.
+                            let mut p2p_won = None;
+                            if let Some(pool) = p2p_pool.as_ref() {
+                                if !ph.candidates.is_empty() {
+                                    let mut targets: Vec<SocketAddr> = ph
+                                        .candidates
+                                        .iter()
+                                        .map(|c| AddrMangle::decode(&c[..]))
+                                        .filter(|a| a.port() > 0)
+                                        .collect();
+                                    if targets.is_empty() {
+                                        targets.push(peer_addr);
+                                    }
+                                    let base = targets.clone();
+                                    for a in base {
+                                        crate::p2p::predict(a, crate::p2p::predict_range(), &mut targets);
+                                    }
+                                    targets.truncate(256);
+                                    if let Ok((sock, _)) = pool.punch(&targets, 2500).await {
+                                        p2p_won = Some(sock);
+                                    }
+                                }
+                            }
+                            p2p_socket = p2p_won;
                             let s = udp.0.take();
                             if udp_nat_port > 0 && ph.is_udp && s.is_some() {
                                 if let Some(s) = s {
@@ -1387,6 +1429,7 @@ impl Client {
                 webrtc_for_connect,
                 webrtc_bridge_stop,
                 allow_tcp_punch,
+                p2p_socket,
                 &punch_type,
             )
             .await?,
@@ -1416,6 +1459,7 @@ impl Client {
         webrtc_offerer: Option<WebRTCStream>,
         webrtc_bridge_stop: Option<oneshot::Sender<()>>,
         allow_tcp_punch: bool,
+        p2p_socket: Option<Arc<UdpSocket>>,
         punch_type: &str,
     ) -> ResultType<(
         Stream,
@@ -1471,6 +1515,26 @@ impl Client {
         // Each attempt carries whether its path is direct (4th field). TCP/UDP/IPv6 punch are
         // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
         let mut direct_futures = Vec::new();
+        if let Some(p2p_sock) = p2p_socket {
+            // Already punched and connected to the peer by the P2 engine: go straight to KCP
+            // instead of re-running the single-socket probe.
+            let ms = if connect_timeout == 0 {
+                CONNECT_TIMEOUT
+            } else {
+                connect_timeout
+            };
+            direct_futures.push(
+                async move {
+                    let (kcp, conn) = crate::kcp_stream::KcpStream::connect(
+                        p2p_sock,
+                        Duration::from_millis(ms),
+                    )
+                    .await?;
+                    Ok((conn, Some(kcp), "P2P-UDP", true))
+                }
+                .boxed(),
+            );
+        }
         if allow_tcp_punch {
             let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
             direct_futures.push(
