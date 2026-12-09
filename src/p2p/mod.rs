@@ -35,6 +35,8 @@ use std::{
 const PUNCH_PROBE: [u8; 4] = *b"RDP?";
 const PUNCH_ACK: [u8; 4] = *b"RDP!";
 
+pub mod upnp;
+
 /// `p2p-mode`: `off` (default) / `auto` / `force`. Anything unrecognised means off.
 pub fn enabled() -> bool {
     matches!(
@@ -127,6 +129,27 @@ impl PunchPool {
         }
         if sockets.is_empty() {
             return Err(anyhow!("p2p: no usable UDP socket"));
+        }
+        if crate::common::get_local_option("enable-upnp")
+            .trim()
+            .eq_ignore_ascii_case("y")
+        {
+            if let Some(port) = sockets
+                .first()
+                .and_then(|s| s.local_addr().ok())
+                .map(|a| a.port())
+            {
+                if let Ok(local_ip) = crate::common::get_local_option("local-ip-addr")
+                    .trim()
+                    .parse::<std::net::IpAddr>()
+                {
+                    if let Some(ext) = upnp::map_udp(local_ip, port).await {
+                        if !mapped.contains(&ext) {
+                            mapped.push(ext);
+                        }
+                    }
+                }
+            }
         }
         Ok(Self { sockets, mapped })
     }
