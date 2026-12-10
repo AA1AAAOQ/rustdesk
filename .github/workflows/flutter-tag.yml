@@ -9,6 +9,12 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+'
       - '[0-9]+.[0-9]+.[0-9]+-[0-9]+'
 
+# A called workflow cannot be granted more than its caller has, and this
+# repository defaults to read. `generate-sbom` and the signed metadata job need
+# write to publish, so ask for it here rather than let the call fail outright.
+permissions:
+  contents: write
+
 jobs:
   run-flutter-tag-build:
     uses: ./.github/workflows/flutter-build.yml
