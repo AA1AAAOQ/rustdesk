@@ -45,6 +45,16 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # The flutter action unpacks the SDK by shelling out to `unzip`, which the
+      # windows-2022 image no longer ships; it then reports success with no SDK on
+      # disk and the next step fails with "flutter is not recognized".
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
       - name: Install flutter
         id: flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
