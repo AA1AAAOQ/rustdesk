@@ -1262,6 +1262,15 @@ pub fn handle_mouse_(
     _show_cursor: bool,
 ) {
     if simulate {
+        #[cfg(windows)]
+        {
+            if _show_cursor {
+                handle_mouse_simulation_show_cursor_(evt, conn);
+            } else {
+                handle_mouse_simulation_(evt, conn);
+            }
+        }
+        #[cfg(not(windows))]
         handle_mouse_simulation_(evt, conn);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1275,6 +1284,77 @@ pub fn handle_mouse_(
         if _show_cursor && !is_relative_mouse_active(conn) && evt_type != MOUSE_TYPE_MOVE_RELATIVE {
             handle_mouse_show_cursor_(evt, conn, _username, _argb);
         }
+    }
+}
+
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    /// Local cursor position before a controller click/drag, per connection.
+    static ref SAVED_REAL_CURSOR: Mutex<HashMap<i32, (i32, i32)>> = Mutex::new(HashMap::new());
+}
+
+/// Windows: inject the controller's input without leaving the local cursor moved.
+///
+/// The whiteboard draws the controller's pointer, so the real cursor must not follow
+/// mouse moves. Windows has a single system cursor, so a click or wheel event moves it
+/// to the target only for that event and then puts it back. While a button is held the
+/// cursor follows so a drag works, and it returns when the button is released.
+#[cfg(windows)]
+fn handle_mouse_simulation_show_cursor_(evt: &MouseEvent, conn: i32) {
+    if EXITING.load(Ordering::SeqCst) || !active_mouse_(conn) {
+        return;
+    }
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    let buttons = evt.mask >> 3;
+    // Relative mode has no absolute target; keep the previous behaviour.
+    if evt_type != MOUSE_TYPE_MOVE_RELATIVE && is_relative_mouse_active(conn) {
+        handle_mouse_simulation_(evt, conn);
+        return;
+    }
+    match evt_type {
+        // No button held: leave the local cursor alone, the whiteboard shows the pointer.
+        // Keep the position though, because button events arrive without coordinates.
+        MOUSE_TYPE_MOVE if buttons == 0 => {
+            *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
+                conn,
+                time: get_time(),
+                x: evt.x,
+                y: evt.y,
+            };
+            return;
+        }
+        // Dragging, or relative mode (which has no absolute target): follow as before.
+        MOUSE_TYPE_MOVE | MOUSE_TYPE_MOVE_RELATIVE => {
+            handle_mouse_simulation_(evt, conn);
+            return;
+        }
+        _ => {}
+    }
+    // Button events carry no coordinates, and wheel/trackpad events use x/y as the
+    // scroll delta, so both have to use the last moved position.
+    let (x, y) = match evt_type {
+        MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => get_last_input_cursor_pos(),
+        _ if evt.x == 0 && evt.y == 0 => get_last_input_cursor_pos(),
+        _ => (evt.x, evt.y),
+    };
+    crate::platform::windows::try_change_desktop();
+    if evt_type == MOUSE_TYPE_DOWN {
+        if let Some(pos) = crate::get_cursor_pos() {
+            SAVED_REAL_CURSOR.lock().unwrap().entry(conn).or_insert(pos);
+        }
+        crate::platform::windows::set_cursor_pos(x, y);
+        handle_mouse_simulation_(evt, conn);
+        return;
+    }
+    let saved = SAVED_REAL_CURSOR
+        .lock()
+        .unwrap()
+        .remove(&conn)
+        .or_else(crate::get_cursor_pos);
+    crate::platform::windows::set_cursor_pos(x, y);
+    handle_mouse_simulation_(evt, conn);
+    if let Some((x, y)) = saved {
+        crate::platform::windows::set_cursor_pos(x, y);
     }
 }
 
@@ -1471,12 +1551,32 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     }
 }
 
+/// Draws the controller's cursor on the whiteboard without injecting any input.
+///
+/// The portable service handles the actual input in another process, whose
+/// whiteboard has no connection entry, so the event is drawn here as well.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn handle_mouse_show_cursor_only(evt: &MouseEvent, conn: i32, username: String, argb: u32) {
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    if !is_relative_mouse_active(conn) && evt_type != MOUSE_TYPE_MOVE_RELATIVE {
+        handle_mouse_show_cursor_(evt, conn, username, argb);
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, argb: u32) {
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     match evt_type {
         MOUSE_TYPE_MOVE => {
+            // Button events arrive without coordinates, so the whiteboard's button
+            // release handler needs the last moved position.
+            *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
+                conn,
+                time: get_time(),
+                x: evt.x,
+                y: evt.y,
+            };
             whiteboard::update_whiteboard(
                 whiteboard::get_key_cursor(conn),
                 whiteboard::CustomEvent::Cursor(whiteboard::Cursor {

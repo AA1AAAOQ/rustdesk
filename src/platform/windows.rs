@@ -1256,11 +1256,27 @@ pub fn portable_service_logon_helper_paths() -> Option<(PathBuf, PathBuf)> {
     Some((dir, dst))
 }
 
+// A signed-in user means the session is usable, so keep that as the cheap first check.
+// No user name, however, is not the same as sitting at the logon screen: WinPE and
+// unattended installs run as SYSTEM with no profile loaded yet still own a usable
+// desktop. LogonUI is what actually blocks a session, so require it. Once a user signs
+// in the first branch already decides, which also covers a LogonUI that outlives the
+// unlock.
 pub fn is_prelogin() -> bool {
     let Some(username) = get_current_session_username() else {
         return false;
     };
-    username.is_empty() || username == "SYSTEM"
+    is_prelogin_with(&username, is_logon_ui)
+}
+
+// Split out so the decision can be exercised without a real session. `logon_ui` is a
+// closure rather than a value: a session with a signed-in user must never enumerate
+// processes to answer a question it already knows the answer to.
+fn is_prelogin_with(username: &str, logon_ui: impl FnOnce() -> ResultType<bool>) -> bool {
+    if !username.is_empty() && username != "SYSTEM" {
+        return false;
+    }
+    logon_ui().unwrap_or(false)
 }
 
 pub fn is_locked() -> bool {
@@ -5013,6 +5029,28 @@ pub(super) fn get_pids_with_first_arg_by_wmic<S1: AsRef<str>, S2: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // WinPE and unattended installs run as SYSTEM with no profile and no LogonUI, so a
+    // session with no user name is prelogin only when the logon UI is what shows.
+    #[test]
+    fn prelogin_follows_the_logon_ui_when_no_user_is_signed_in() {
+        assert!(!is_prelogin_with("SYSTEM", || Ok(false)));
+        assert!(!is_prelogin_with("", || Ok(false)));
+        assert!(is_prelogin_with("", || Ok(true)));
+        assert!(is_prelogin_with("SYSTEM", || Ok(true)));
+    }
+
+    #[test]
+    fn signed_in_user_is_never_prelogin() {
+        assert!(!is_prelogin_with("Alice", || Ok(false)));
+        assert!(!is_prelogin_with("Alice", || Ok(true)));
+    }
+
+    // The logon UI probe enumerates processes, so a signed-in session must not run it.
+    #[test]
+    fn signed_in_user_does_not_probe_the_logon_ui() {
+        assert!(!is_prelogin_with("Alice", || panic!("must not probe")));
+    }
 
     #[test]
     fn vbs_files_use_utf16le_with_bom_and_crlf() {

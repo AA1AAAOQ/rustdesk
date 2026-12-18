@@ -17,6 +17,12 @@ on:
       - "appimage/**"
       - "flatpak/**"
 
+# A called workflow cannot be granted more than its caller holds, and this
+# repository defaults to read. The build job it calls requests write for its
+# release and metadata steps, so without this the call fails before any job runs.
+permissions:
+  contents: write
+
 jobs:
   run-ci:
     uses: ./.github/workflows/flutter-build.yml

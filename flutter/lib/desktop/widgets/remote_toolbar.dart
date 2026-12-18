@@ -2593,6 +2593,7 @@ class _KeyboardMenu extends StatelessWidget {
               if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
                   .contains(pi.platform))
                 showMyCursor(),
+              viewOnlyOperate(),
               Divider(),
               ...toolbarToggles(),
               ...mouseSpeed(),
@@ -2785,6 +2786,24 @@ class _KeyboardMenu extends StatelessWidget {
             },
             ffi: ffi,
             child: Text(translate('Show my cursor')))
+        .paddingOnly(left: 26.0);
+  }
+
+  viewOnlyOperate() {
+    final ffiModel = ffi.ffiModel;
+    if (!ffiModel.viewOnly) return Offstage();
+    return CkbMenuButton(
+        value: ffiModel.viewOnlyOperate,
+        onChanged: (value) async {
+          if (value == null) return;
+          await bind.sessionToggleOption(
+              sessionId: ffi.sessionId, value: kOptionToggleViewOnlyOperate);
+          final operate = await bind.sessionGetToggleOption(
+              sessionId: ffi.sessionId, arg: kOptionToggleViewOnlyOperate);
+          ffiModel.setViewOnlyOperate(operate ?? value);
+        },
+        ffi: ffi,
+        child: Text(translate('Allow control in view mode')))
         .paddingOnly(left: 26.0);
   }
 
